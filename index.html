@@ -599,6 +599,7 @@
                 <p style="margin: 4px 0 0 0; font-size: 14px; color: var(--text-secondary);">Tracking sponsorship against Forums, Salons and Round Table events with multiple sponsors. Figures in Canadian dollars</p>
             </div>
             <div class="header-actions">
+                <button class="btn-secondary" onclick="openSponsorRankingModal()">📊 Sponsor Rankings</button>
                 <button class="btn-secondary" onclick="openEventModal()">⚙️ Manage Events</button>
                 <button class="btn-primary" onclick="openAddModal()">+ New Sponsorship</button>
                 <div class="dropdown-menu">
@@ -724,19 +725,13 @@
                         <input type="number" id="likelihood" min="0" max="100" value="50" required>
                     </div>
                 </div>
-                <div class="form-row">
-                    <div class="form-group">
-                        <label for="status">Status *</label>
-                        <select id="status" required>
-                            <option value="Pipeline">Pipeline</option>
-                            <option value="Won">Won</option>
-                            <option value="Lost">Lost</option>
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <label for="date">Lead Acquired *</label>
-                        <input type="date" id="date" required>
-                    </div>
+                <div class="form-group">
+                    <label for="status">Status *</label>
+                    <select id="status" required>
+                        <option value="Pipeline">Pipeline</option>
+                        <option value="Won">Won</option>
+                        <option value="Lost">Lost</option>
+                    </select>
                 </div>
                 <div class="form-actions">
                     <button type="button" class="btn-secondary" onclick="closeAddModal()">Cancel</button>
@@ -752,7 +747,7 @@
             <div id="eventsList" style="margin-bottom: 24px;"></div>
             <form onsubmit="saveEvent(event)">
                 <div style="border-top: 1px solid var(--border-color); padding-top: 24px; margin-bottom: 24px;">
-                    <div style="font-weight: 600; margin-bottom: 16px;">Add or Edit Event</div>
+                    <div style="font-weight: 600; margin-bottom: 16px;">Add / Edit Event</div>
                 </div>
                 <div class="form-group">
                     <label for="eventName">Event Name *</label>
@@ -814,6 +809,18 @@
         </div>
     </div>
 
+    <div class="modal" id="sponsorRankingModal">
+        <div class="modal-content" style="max-width: 1000px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px;">
+                <div class="modal-title" style="margin: 0;">Sponsor Pipeline Ranking</div>
+                <button type="button" class="btn-secondary" onclick="closeSponsorRankingModal()" style="padding: 8px 12px;">✕ Close</button>
+            </div>
+            <div id="sponsorRankingContainer" style="max-height: 600px; overflow-y: auto;">
+                <div class="empty-state"><p>Loading sponsor rankings...</p></div>
+            </div>
+        </div>
+    </div>
+
     <script>
         // Google Sheets Configuration
         const GOOGLE_SHEETS_CONFIG = {
@@ -835,20 +842,35 @@
 
         // Initialize Firebase - wait for SDK to load
         let db;
+        let firebaseRetries = 0;
+        const maxRetries = 50; // Try for up to 5 seconds (100ms * 50)
+
         function initFirebase() {
             if (typeof firebase === 'undefined') {
-                console.log('Firebase SDK not yet loaded, retrying...');
-                setTimeout(initFirebase, 100);
+                firebaseRetries++;
+                if (firebaseRetries < maxRetries) {
+                    console.log('Firebase SDK loading... (' + firebaseRetries + '/' + maxRetries + ')');
+                    setTimeout(initFirebase, 100);
+                } else {
+                    console.warn('Firebase SDK failed to load after multiple retries. Using localStorage only.');
+                }
                 return;
             }
+
             try {
-                firebase.initializeApp(FIREBASE_CONFIG);
+                // Check if already initialized
+                if (firebase.apps.length === 0) {
+                    firebase.initializeApp(FIREBASE_CONFIG);
+                }
                 db = firebase.database();
-                console.log('Firebase initialized successfully');
+                console.log('✓ Firebase initialized successfully');
             } catch (e) {
                 console.error('Firebase initialization error:', e);
+                console.warn('Dashboard will use localStorage as backup');
             }
         }
+
+        // Start Firebase initialization
         initFirebase();
 
         let events = [];
@@ -1014,7 +1036,6 @@
 
         function openAddModal() {
             document.getElementById('addModal').classList.add('active');
-            document.getElementById('date').valueAsDate = new Date();
             updateEventSelect();
             // Reset form
             document.getElementById('eventSelect').value = '';
@@ -1379,7 +1400,7 @@
                     sponsor: document.getElementById('sponsor').value,
                     dealSize: parseFloat(dealSizeStr),
                     status: document.getElementById('status').value,
-                    date: document.getElementById('date').value,
+                    date: eventObj.date,
                     likelihood: parseInt(document.getElementById('likelihood').value),
                 };
 
@@ -1638,7 +1659,7 @@
                 <thead>
                     <tr>
                         <th>Event</th>
-                        <th>Date</th>
+                        <th>Event Date</th>
                         <th>Sales Lead</th>
                         <th>Sponsor</th>
                         <th>Deal Size</th>
@@ -2329,6 +2350,142 @@
                 dropdown.classList.remove('active');
             }
         });
+
+        function openSponsorRankingModal() {
+            document.getElementById('sponsorRankingModal').classList.add('active');
+            displaySponsorRankings();
+        }
+
+        function closeSponsorRankingModal() {
+            document.getElementById('sponsorRankingModal').classList.remove('active');
+        }
+
+        function calculateSponsorRankings() {
+            const sponsorMap = {};
+
+            // Aggregate data by sponsor
+            opportunities.forEach(o => {
+                const sponsor = o.sponsor || 'Unknown';
+                if (!sponsorMap[sponsor]) {
+                    sponsorMap[sponsor] = {
+                        name: sponsor,
+                        opportunities: [],
+                        won: 0,
+                        lost: 0,
+                        pipeline: 0,
+                        events: new Set()
+                    };
+                }
+
+                sponsorMap[sponsor].opportunities.push(o);
+                sponsorMap[sponsor].events.add(o.event);
+
+                if (o.status === 'Won') {
+                    sponsorMap[sponsor].won += o.dealSize;
+                } else if (o.status === 'Lost') {
+                    sponsorMap[sponsor].lost += o.dealSize;
+                } else if (o.status === 'Pipeline') {
+                    sponsorMap[sponsor].pipeline += o.dealSize;
+                }
+            });
+
+            // Convert to array and calculate metrics
+            const rankings = Object.values(sponsorMap).map(sponsor => {
+                const total = sponsor.opportunities.length;
+                const wonCount = sponsor.opportunities.filter(o => o.status === 'Won').length;
+                const winRate = total > 0 ? Math.round((wonCount / total) * 100) : 0;
+                const totalPipeline = sponsor.won + sponsor.pipeline + sponsor.lost;
+
+                return {
+                    name: sponsor.name,
+                    totalPipeline: totalPipeline,
+                    won: sponsor.won,
+                    lost: sponsor.lost,
+                    totalOpportunities: total,
+                    events: Array.from(sponsor.events).sort(),
+                    winRate: winRate,
+                    wonCount: wonCount,
+                    opportunities: sponsor.opportunities
+                };
+            });
+
+            // Sort by total pipeline (descending)
+            rankings.sort((a, b) => b.totalPipeline - a.totalPipeline);
+            return rankings;
+        }
+
+        function displaySponsorRankings() {
+            const container = document.getElementById('sponsorRankingContainer');
+            const rankings = calculateSponsorRankings();
+
+            if (rankings.length === 0) {
+                container.innerHTML = '<div class="empty-state"><p>No sponsors yet. Add sponsorships to see rankings.</p></div>';
+                return;
+            }
+
+            let html = `<table class="data-table" style="margin-bottom: 24px;">
+                <thead>
+                    <tr>
+                        <th style="text-align: left;">Sponsor</th>
+                        <th style="text-align: right;">Total Pipeline</th>
+                        <th style="text-align: right;">Won</th>
+                        <th style="text-align: right;">Lost</th>
+                        <th style="text-align: center;">Total Opp.</th>
+                        <th style="text-align: center;">Win %</th>
+                        <th style="text-align: left;">Events</th>
+                    </tr>
+                </thead>
+                <tbody>`;
+
+            rankings.forEach((sponsor, index) => {
+                const statusIndicatorColor = sponsor.winRate >= 50 ? 'var(--emerald-600)' :
+                                           sponsor.winRate > 0 ? 'var(--amber-600)' : 'var(--slate-400)';
+
+                html += `<tr>
+                    <td style="font-weight: 500;">${escapeHtml(sponsor.name)}</td>
+                    <td style="text-align: right; font-weight: 600; color: var(--accent-color);">${formatCurrency(sponsor.totalPipeline)}</td>
+                    <td style="text-align: right; color: var(--emerald-600);">${formatCurrency(sponsor.won)}</td>
+                    <td style="text-align: right; color: var(--rose-600);">${formatCurrency(sponsor.lost)}</td>
+                    <td style="text-align: center;">${sponsor.totalOpportunities}</td>
+                    <td style="text-align: center;">
+                        <span class="status-badge" style="background: ${statusIndicatorColor}22; color: ${statusIndicatorColor}; display: inline-block;">
+                            ${sponsor.winRate}%
+                        </span>
+                    </td>
+                    <td style="font-size: 13px; color: var(--text-secondary);">${sponsor.events.join(', ')}</td>
+                </tr>`;
+
+                // Add event breakdown row
+                html += `<tr style="background: var(--bg-tertiary);">
+                    <td colspan="7" style="padding: 12px 12px; font-size: 12px;">
+                        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px;">`;
+
+                sponsor.opportunities.forEach(opp => {
+                    const statusClass = `status-${opp.status.toLowerCase()}`;
+                    html += `<div style="padding: 8px; background: var(--bg-secondary); border-radius: 4px; border-left: 3px solid ${
+                        opp.status === 'Won' ? 'var(--emerald-600)' :
+                        opp.status === 'Lost' ? 'var(--rose-600)' :
+                        'var(--blue-600)'
+                    };">
+                        <div style="font-weight: 500; margin-bottom: 4px;">${escapeHtml(opp.event)}</div>
+                        <div style="font-size: 11px; color: var(--text-secondary); margin-bottom: 4px;">
+                            Lead: ${escapeHtml(opp.leadName)}
+                        </div>
+                        <div style="display: flex; justify-content: space-between; align-items: center;">
+                            <span class="status-badge ${statusClass}" style="display: inline-block; font-size: 11px;">${opp.status}</span>
+                            <span style="font-weight: 600; color: var(--text-primary);">${formatCurrency(opp.dealSize)}</span>
+                        </div>
+                    </div>`;
+                });
+
+                html += `</div>
+                    </td>
+                </tr>`;
+            });
+
+            html += '</tbody></table>';
+            container.innerHTML = html;
+        }
 
         // Set up real-time listener for Firebase changes (team collaboration)
         function setupRealtimeSync() {
